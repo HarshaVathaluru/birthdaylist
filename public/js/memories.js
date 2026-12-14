@@ -36,7 +36,9 @@
         memories = store.getMemories();
       } else if (res.ok) {
         memories = await res.json();
-        if (store) store.setMemories(memories);
+        if (store && (!isEphemeral || (Array.isArray(memories) && memories.length > 0))) {
+          store.setMemories(memories);
+        }
       } else if (store) {
         memories = store.getMemories();
       }

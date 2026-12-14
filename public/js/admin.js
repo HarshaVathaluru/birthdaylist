@@ -422,11 +422,13 @@ document.addEventListener('DOMContentLoaded', () => {
       updateStats();
       renderBirthdaysTable();
       // Keep warm server instance synced in background for email dispatch
-      const res = await apiFetch('/api/birthdays');
-      if (res.ok && Array.isArray(res.data) && res.data.length === 0 && birthdays.length > 0) {
-        birthdays = await store.syncBirthdaysToServer(apiFetch);
-        updateStats();
-        renderBirthdaysTable();
+      if (birthdays.length > 0) {
+        const res = await apiFetch('/api/birthdays');
+        if (res.ok && Array.isArray(res.data) && res.data.length === 0) {
+          birthdays = await store.syncBirthdaysToServer(apiFetch);
+          updateStats();
+          renderBirthdaysTable();
+        }
       }
       return;
     }
@@ -435,8 +437,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (res.ok && Array.isArray(res.data)) {
       if (isEphemeralBackend && store && res.data.length === 0 && store.hasStored('birthdays')) {
         birthdays = store.getBirthdays();
+      } else if (store && (!isEphemeralBackend || res.data.length > 0)) {
+        birthdays = store.setBirthdays(res.data);
       } else {
-        birthdays = store ? store.setBirthdays(res.data) : res.data;
+        birthdays = res.data;
       }
       updateStats();
       renderBirthdaysTable();
@@ -1091,7 +1095,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const res = await apiFetch('/api/circle-members');
     if (res.ok && Array.isArray(res.data)) {
-      circleMembers = store ? store.setCircleMembers(res.data) : res.data;
+      circleMembers = (store && (!isEphemeralBackend || res.data.length > 0)) ? store.setCircleMembers(res.data) : res.data;
       if (badgeCircleCount) badgeCircleCount.textContent = circleMembers.length;
       if (statRecipients) statRecipients.textContent = circleMembers.length;
       renderCircleMembersTable();
@@ -1628,12 +1632,16 @@ document.addEventListener('DOMContentLoaded', () => {
           if (store) {
             const freshRes = await apiFetch('/api/birthdays');
             if (freshRes.ok && Array.isArray(freshRes.data) && freshRes.data.length > 0) {
-              // Merge server IDs while keeping any local photos/extras
+              // Merge server IDs into local records without ever dropping local items across split Vercel instances
               const existingLocal = store.getBirthdays();
-              const merged = freshRes.data.map(sb => {
-                const match = existingLocal.find(lb => lb.name && lb.name.toLowerCase() === (sb.name || '').toLowerCase());
-                return { ...sb, photo: sb.photo || (match && match.photo) || null };
+              const merged = existingLocal.map(lb => {
+                const match = freshRes.data.find(sb => sb.name && lb.name && sb.name.toLowerCase() === lb.name.toLowerCase());
+                return match ? { ...lb, id: match.id, photo: lb.photo || match.photo || null } : lb;
               });
+              for (const sb of freshRes.data) {
+                const exists = merged.some(lb => lb.name && sb.name && lb.name.toLowerCase() === sb.name.toLowerCase());
+                if (!exists) merged.push(sb);
+              }
               birthdays = store.setBirthdays(merged);
               updateStats();
               renderBirthdaysTable();
@@ -1796,7 +1804,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const res = await apiFetch('/api/messages');
     if (res.ok && Array.isArray(res.data)) {
-      circleMessages = store ? store.setMessages(res.data) : res.data;
+      circleMessages = (store && (!isEphemeralBackend || res.data.length > 0)) ? store.setMessages(res.data) : res.data;
       if (badgeMessagesCount) badgeMessagesCount.textContent = circleMessages.length;
       renderMessagesTable();
     } else if (store && store.hasStored('messages')) {
@@ -1906,7 +1914,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const res = await apiFetch('/api/memories');
     if (res.ok && Array.isArray(res.data)) {
-      memoriesList = store ? store.setMemories(res.data) : res.data;
+      memoriesList = (store && (!isEphemeralBackend || res.data.length > 0)) ? store.setMemories(res.data) : res.data;
       if (badgeMemoriesCount) badgeMemoriesCount.textContent = memoriesList.length;
       if (totalMemoriesCount) totalMemoriesCount.textContent = `${memoriesList.length} Total`;
       renderMemoriesTable();

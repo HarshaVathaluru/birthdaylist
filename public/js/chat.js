@@ -209,7 +209,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (res.ok) {
         const messages = await res.json();
-        if (store) {
+        if (store && (!isEphemeral || (Array.isArray(messages) && messages.length > 0))) {
           store.setMessages(messages);
         }
         renderMessages(messages);

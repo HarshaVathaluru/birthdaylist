@@ -105,7 +105,7 @@
         celebrants = store.getBirthdays();
       } else if (res.ok) {
         celebrants = await res.json();
-        if (store && Array.isArray(celebrants) && celebrants.length > 0) {
+        if (store && (!isEphemeral || (Array.isArray(celebrants) && celebrants.length > 0))) {
           celebrants = store.setBirthdays(celebrants);
         }
       } else if (store) {

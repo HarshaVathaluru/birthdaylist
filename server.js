@@ -18,8 +18,15 @@ const PORT = process.env.PORT || 3000;
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
-// Static directories
-app.use(express.static(path.join(__dirname, 'public')));
+// Static directories (avoid stale HTML/JS caching on Vercel deployments)
+app.use(express.static(path.join(__dirname, 'public'), {
+  lastModified: false,
+  setHeaders: (res, filePath) => {
+    if (filePath.endsWith('.html') || filePath.endsWith('.js')) {
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    }
+  }
+}));
 const uploadsDir = (db && db.uploadsDir) ? db.uploadsDir : (process.env.VERCEL ? path.join('/tmp', 'uploads') : path.join(__dirname, 'uploads'));
 if (!db.isPostgres && !fs.existsSync(uploadsDir)) {
   try {

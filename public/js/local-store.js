@@ -11,8 +11,7 @@
     circleMembers: 'zenitude_store_circle_members_v1',
     messages: 'zenitude_store_messages_v1',
     memories: 'zenitude_store_memories_v1',
-    flags: 'zenitude_store_flags_v1',
-    storageMode: 'zenitude_store_backend_mode_v1'
+    clearedFlags: 'zenitude_store_cleared_v1'
   };
 
   const MONTH_MAP = {
@@ -34,7 +33,8 @@
     try {
       const raw = window.localStorage.getItem(key);
       if (!raw) return fallback;
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      return parsed !== null && parsed !== undefined ? parsed : fallback;
     } catch (e) {
       return fallback;
     }
@@ -50,19 +50,21 @@
     }
   }
 
-  function getFlags() {
-    return safeRead(KEYS.flags, {});
+  function getClearedFlags() {
+    return safeRead(KEYS.clearedFlags, {});
   }
 
-  function setInitialized(bucket, val = true) {
-    const flags = getFlags();
-    flags[bucket] = val;
-    safeWrite(KEYS.flags, flags);
+  function setExplicitlyCleared(bucket, val) {
+    const flags = getClearedFlags();
+    flags[bucket] = !!val;
+    safeWrite(KEYS.clearedFlags, flags);
   }
 
-  function hasStored(bucket) {
-    const flags = getFlags();
-    if (flags[bucket]) return true;
+  function isExplicitlyCleared(bucket) {
+    return !!getClearedFlags()[bucket];
+  }
+
+  function getRawList(bucket) {
     const map = {
       birthdays: KEYS.birthdays,
       circleMembers: KEYS.circleMembers,
@@ -70,12 +72,18 @@
       memories: KEYS.memories
     };
     const key = map[bucket];
-    if (!key) return false;
-    try {
-      return window.localStorage.getItem(key) !== null;
-    } catch (e) {
-      return false;
-    }
+    if (!key) return [];
+    const data = safeRead(key, []);
+    return Array.isArray(data) ? data : [];
+  }
+
+  function hasNonEmpty(bucket) {
+    return getRawList(bucket).length > 0;
+  }
+
+  // Backward-compatible alias: true only if non-empty or user explicitly cleared all items
+  function hasStored(bucket) {
+    return hasNonEmpty(bucket) || isExplicitlyCleared(bucket);
   }
 
   function normalizeDateStr(dateStr) {
@@ -195,7 +203,7 @@
 
   // ===== BIRTHDAYS =====
   function getBirthdays() {
-    const list = safeRead(KEYS.birthdays, []);
+    const list = getRawList('birthdays');
     return list
       .map(b => ({
         ...b,
@@ -208,7 +216,7 @@
       .sort((a, b) => a.days_until - b.days_until);
   }
 
-  function setBirthdays(list) {
+  function setBirthdays(list, options = {}) {
     const clean = (Array.isArray(list) ? list : []).map(b => ({
       id: b.id,
       name: b.name,
@@ -221,12 +229,16 @@
       recipients: Array.isArray(b.recipients) ? b.recipients : []
     }));
     safeWrite(KEYS.birthdays, clean);
-    setInitialized('birthdays', true);
+    if (clean.length > 0) {
+      setExplicitlyCleared('birthdays', false);
+    } else if (options.explicitClear) {
+      setExplicitlyCleared('birthdays', true);
+    }
     return getBirthdays();
   }
 
   function upsertBirthday(record) {
-    const list = safeRead(KEYS.birthdays, []);
+    const list = getRawList('birthdays');
     const targetId = record.id !== undefined && record.id !== null && record.id !== '' ? String(record.id) : null;
     const idx = targetId ? list.findIndex(item => String(item.id) === targetId) : -1;
     const normalized = {
@@ -253,7 +265,7 @@
   }
 
   function mergeImportedBirthdays(importedList) {
-    const list = safeRead(KEYS.birthdays, []);
+    const list = getRawList('birthdays');
     for (const item of importedList) {
       if (!item || !item.name || !item.date) continue;
       const cleanName = String(item.name).trim();
@@ -290,18 +302,18 @@
   }
 
   function deleteBirthday(id) {
-    const list = safeRead(KEYS.birthdays, []);
+    const list = getRawList('birthdays');
     const filtered = list.filter(b => String(b.id) !== String(id));
-    setBirthdays(filtered);
+    setBirthdays(filtered, { explicitClear: filtered.length === 0 });
   }
 
   // ===== CIRCLE MEMBERS =====
   function getCircleMembers() {
-    const list = safeRead(KEYS.circleMembers, []);
+    const list = getRawList('circleMembers');
     return [...list].sort((a, b) => (a.name || a.email || '').localeCompare(b.name || b.email || ''));
   }
 
-  function setCircleMembers(list) {
+  function setCircleMembers(list, options = {}) {
     const clean = (Array.isArray(list) ? list : []).map(m => ({
       id: m.id,
       name: m.name || null,
@@ -309,12 +321,16 @@
       created_at: m.created_at || new Date().toISOString()
     })).filter(m => m.email);
     safeWrite(KEYS.circleMembers, clean);
-    setInitialized('circleMembers', true);
+    if (clean.length > 0) {
+      setExplicitlyCleared('circleMembers', false);
+    } else if (options.explicitClear) {
+      setExplicitlyCleared('circleMembers', true);
+    }
     return getCircleMembers();
   }
 
   function upsertCircleMembers(entries) {
-    const list = safeRead(KEYS.circleMembers, []);
+    const list = getRawList('circleMembers');
     for (const entry of entries) {
       if (!entry || !entry.email || !String(entry.email).includes('@')) continue;
       const email = String(entry.email).trim();
@@ -335,8 +351,9 @@
   }
 
   function deleteCircleMember(id) {
-    const list = safeRead(KEYS.circleMembers, []);
-    setCircleMembers(list.filter(m => String(m.id) !== String(id)));
+    const list = getRawList('circleMembers');
+    const filtered = list.filter(m => String(m.id) !== String(id));
+    setCircleMembers(filtered, { explicitClear: filtered.length === 0 });
   }
 
   // ===== MESSAGES (with 72-hour auto-purge) =====
@@ -349,7 +366,7 @@
   }
 
   function getMessages() {
-    const list = safeRead(KEYS.messages, []);
+    const list = getRawList('messages');
     const cutoff = Date.now() - (3 * 24 * 60 * 60 * 1000);
     const active = list.filter(m => parseMsgDate(m.created_at).getTime() >= cutoff);
     if (active.length !== list.length) {
@@ -358,7 +375,7 @@
     return active.sort((a, b) => parseMsgDate(a.created_at) - parseMsgDate(b.created_at));
   }
 
-  function setMessages(list) {
+  function setMessages(list, options = {}) {
     const clean = (Array.isArray(list) ? list : []).map(m => ({
       id: m.id,
       sender_name: m.sender_name,
@@ -369,7 +386,11 @@
       created_at: m.created_at || new Date().toISOString()
     }));
     safeWrite(KEYS.messages, clean);
-    setInitialized('messages', true);
+    if (clean.length > 0) {
+      setExplicitlyCleared('messages', false);
+    } else if (options.explicitClear) {
+      setExplicitlyCleared('messages', true);
+    }
     return getMessages();
   }
 
@@ -391,20 +412,21 @@
 
   function deleteMessage(id) {
     const list = getMessages();
-    setMessages(list.filter(m => String(m.id) !== String(id)));
+    const filtered = list.filter(m => String(m.id) !== String(id));
+    setMessages(filtered, { explicitClear: filtered.length === 0 });
   }
 
   function clearMessages() {
-    setMessages([]);
+    setMessages([], { explicitClear: true });
   }
 
   // ===== MEMORIES =====
   function getMemories() {
-    const list = safeRead(KEYS.memories, []);
+    const list = getRawList('memories');
     return [...list].sort((a, b) => parseMsgDate(b.created_at) - parseMsgDate(a.created_at));
   }
 
-  function setMemories(list) {
+  function setMemories(list, options = {}) {
     const clean = (Array.isArray(list) ? list : []).map(m => ({
       id: m.id,
       title: m.title,
@@ -417,12 +439,16 @@
       created_at: m.created_at || new Date().toISOString()
     }));
     safeWrite(KEYS.memories, clean);
-    setInitialized('memories', true);
+    if (clean.length > 0) {
+      setExplicitlyCleared('memories', false);
+    } else if (options.explicitClear) {
+      setExplicitlyCleared('memories', true);
+    }
     return getMemories();
   }
 
   function addMemory(mem) {
-    const list = safeRead(KEYS.memories, []);
+    const list = getRawList('memories');
     const record = {
       id: mem.id || nextLocalId(list),
       title: mem.title,
@@ -440,19 +466,21 @@
   }
 
   function deleteMemory(id) {
-    const list = safeRead(KEYS.memories, []);
-    setMemories(list.filter(m => String(m.id) !== String(id)));
+    const list = getRawList('memories');
+    const filtered = list.filter(m => String(m.id) !== String(id));
+    setMemories(filtered, { explicitClear: filtered.length === 0 });
   }
 
   function purgeMemories(daysOrAll) {
     if (daysOrAll === 'all') {
-      setMemories([]);
+      setMemories([], { explicitClear: true });
       return;
     }
     const days = parseInt(daysOrAll, 10) || 30;
     const cutoff = Date.now() - (days * 24 * 60 * 60 * 1000);
-    const list = safeRead(KEYS.memories, []);
-    setMemories(list.filter(m => parseMsgDate(m.created_at).getTime() >= cutoff));
+    const list = getRawList('memories');
+    const filtered = list.filter(m => parseMsgDate(m.created_at).getTime() >= cutoff);
+    setMemories(filtered, { explicitClear: filtered.length === 0 });
   }
 
   // ===== IMAGE HELPER (Resizes avatar photos so they fit comfortably in localStorage) =====
@@ -506,7 +534,11 @@
     if (res && res.ok) {
       const fresh = await apiFetchFn('/api/birthdays');
       if (fresh && fresh.ok && Array.isArray(fresh.data) && fresh.data.length > 0) {
-        return setBirthdays(fresh.data);
+        const merged = localList.map(lb => {
+          const match = fresh.data.find(sb => sb.name && lb.name && sb.name.toLowerCase() === lb.name.toLowerCase());
+          return match ? { ...lb, id: match.id, photo: lb.photo || match.photo || null } : lb;
+        });
+        return setBirthdays(merged);
       }
     }
     return localList;
@@ -534,7 +566,8 @@
 
   window.ZenitudeStore = {
     hasStored,
-    setInitialized,
+    hasNonEmpty,
+    isExplicitlyCleared,
     normalizeDateStr,
     calculateDaysUntil,
     fileToResizedDataUrl,
