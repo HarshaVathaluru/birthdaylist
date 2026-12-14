@@ -6,6 +6,8 @@ document.addEventListener('DOMContentLoaded', () => {
   let currentFilter = 'all';
   let currentSort = 'days_asc';
   let searchTerm = '';
+  let isEphemeralBackend = false;
+  let healthCheckPromise = null;
 
   // Auth State
   let token = localStorage.getItem('zenitude_admin_token');
@@ -384,9 +386,6 @@ document.addEventListener('DOMContentLoaded', () => {
     loginView.classList.remove('hidden');
     dashboardView.classList.add('hidden');
   }
-
-  let isEphemeralBackend = false;
-  let healthCheckPromise = null;
 
   function ensureStorageHealth() {
     if (!healthCheckPromise) {
