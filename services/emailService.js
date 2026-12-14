@@ -5,10 +5,10 @@ const path = require('path');
 const fs = require('fs');
 const { Resend } = require('resend');
 
-function getEmailConfig() {
+async function getEmailConfig() {
   let settingsObj = {};
   try {
-    const settingsArray = db.prepare('SELECT * FROM settings').all();
+    const settingsArray = await db.all('SELECT * FROM settings');
     for (const row of settingsArray) {
       settingsObj[row.key] = row.value;
     }
@@ -43,8 +43,8 @@ function getEmailConfig() {
   };
 }
 
-function createTransport() {
-  const config = getEmailConfig();
+async function createTransport() {
+  const config = await getEmailConfig();
   if (!config.host || !config.user || !config.pass) {
     return null;
   }
@@ -237,10 +237,9 @@ function generateGoogleCalendarUrl(name, dateStr) {
   return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${title}&dates=${formatted}/${formatted}&details=${details}`;
 }
 
-function getAppBaseUrl() {
-  let settingsObj = {};
+async function getAppBaseUrl() {
   try {
-    const row = db.prepare("SELECT value FROM settings WHERE key = 'app_url'").get();
+    const row = await db.get("SELECT value FROM settings WHERE key = 'app_url'");
     if (row && row.value) return row.value.replace(/\/+$/, '');
   } catch (e) {}
   if (process.env.APP_URL) return process.env.APP_URL.replace(/\/+$/, '');
@@ -251,10 +250,10 @@ function getAppBaseUrl() {
 // ============================================================================
 // TEMPLATE 1: Executive Professional VIP Birthday Wish (For Celebrant)
 // ============================================================================
-function generateBirthdayPersonWishEmailHtml(birthday, customMessage = null) {
+async function generateBirthdayPersonWishEmailHtml(birthday, customMessage = null) {
   const formattedDate = formatDateLong(birthday.date);
   const celebrantName = birthday.name || 'Valued Colleague';
-  const baseUrl = getAppBaseUrl();
+  const baseUrl = await getAppBaseUrl();
   const chatUrl = `${baseUrl}/chat`;
   const memoriesUrl = `${baseUrl}/memories`;
   const homeUrl = `${baseUrl}/`;
@@ -263,8 +262,10 @@ function generateBirthdayPersonWishEmailHtml(birthday, customMessage = null) {
 
   let photoSrc = null;
   if (birthday.photo) {
-    if (birthday.photo.startsWith('http://') || birthday.photo.startsWith('https://') || birthday.photo.startsWith('data:')) {
+    if (birthday.photo.startsWith('http://') || birthday.photo.startsWith('https://')) {
       photoSrc = birthday.photo;
+    } else if (birthday.photo.startsWith('data:')) {
+      photoSrc = birthday.id ? `${baseUrl}/api/birthdays/${birthday.id}/photo` : birthday.photo;
     } else {
       const cleanPhoto = birthday.photo.replace(/^\/+/, '').replace(/^uploads\//, '');
       photoSrc = `${baseUrl}/uploads/${cleanPhoto}`;
@@ -476,18 +477,20 @@ function generateBirthdayPersonWishEmailHtml(birthday, customMessage = null) {
 // ============================================================================
 // TEMPLATE 2: Professional Workspace Circle Announcement / Intimation
 // ============================================================================
-function generateCircleIntimationEmailHtml(birthday, daysUntil, recipientName = null, customMessage = null) {
+async function generateCircleIntimationEmailHtml(birthday, daysUntil, recipientName = null, customMessage = null) {
   const formattedDate = formatDateLong(birthday.date);
   const celebrantName = birthday.name || 'Circle Colleague';
   const recipientDisplayName = recipientName ? recipientName.trim() : 'Valued Circle Member';
   const isToday = daysUntil === 0;
-  const baseUrl = getAppBaseUrl();
+  const baseUrl = await getAppBaseUrl();
   const notesText = birthday.notes ? birthday.notes.trim() : '';
 
   let photoSrc = null;
   if (birthday.photo) {
-    if (birthday.photo.startsWith('http://') || birthday.photo.startsWith('https://') || birthday.photo.startsWith('data:')) {
+    if (birthday.photo.startsWith('http://') || birthday.photo.startsWith('https://')) {
       photoSrc = birthday.photo;
+    } else if (birthday.photo.startsWith('data:')) {
+      photoSrc = birthday.id ? `${baseUrl}/api/birthdays/${birthday.id}/photo` : birthday.photo;
     } else {
       const cleanPhoto = birthday.photo.replace(/^\/+/, '').replace(/^uploads\//, '');
       photoSrc = `${baseUrl}/uploads/${cleanPhoto}`;
@@ -751,7 +754,7 @@ function generateCircleIntimationEmailHtml(birthday, daysUntil, recipientName = 
 // UNIFIED EMAIL DISPATCH (Resend HTTPS API with SMTP fallback)
 // ============================================================================
 async function sendSingleEmailMessage({ to, subject, html, attachments = [] }) {
-  const config = getEmailConfig();
+  const config = await getEmailConfig();
   let lastDispatchError = null;
 
   // 1. Brevo REST API (HTTPS - Works on Render Free without custom domain)
@@ -876,7 +879,7 @@ async function sendSingleEmailMessage({ to, subject, html, attachments = [] }) {
   }
 
   // 3. Nodemailer SMTP Dispatch (Direct Gmail / Custom Host)
-  const transporter = createTransport();
+  const transporter = await createTransport();
   if (transporter) {
     try {
       const smtpRes = await transporter.sendMail({
@@ -901,7 +904,7 @@ async function sendSingleEmailMessage({ to, subject, html, attachments = [] }) {
 // ============================================================================
 // RECIPIENT RESOLUTION & DISPATCH LOGIC
 // ============================================================================
-function getAllCircleRecipients(specificRecipients = []) {
+async function getAllCircleRecipients(specificRecipients = []) {
   const result = [];
   const seen = new Set();
 
@@ -916,13 +919,13 @@ function getAllCircleRecipients(specificRecipients = []) {
 
   // 1. Central circle members directory
   try {
-    const circleMembers = db.prepare('SELECT name, email FROM circle_members').all();
+    const circleMembers = await db.all('SELECT name, email FROM circle_members');
     for (const m of circleMembers) addContact(m.name, m.email);
   } catch (e) {}
 
   // 2. Global recipients from settings
   try {
-    const setting = db.prepare("SELECT value FROM settings WHERE key = 'global_recipients'").get();
+    const setting = await db.get("SELECT value FROM settings WHERE key = 'global_recipients'");
     if (setting && setting.value) {
       const lines = setting.value.split(/[,;\n\r]+/).map(e => e.trim()).filter(Boolean);
       for (const line of lines) addContact(null, line);
@@ -941,8 +944,8 @@ function getAllCircleRecipients(specificRecipients = []) {
 }
 
 async function sendBirthdayReminder(birthday, recipients = [], daysUntil, customMessage = null) {
-  const config = getEmailConfig();
-  const contacts = getAllCircleRecipients(recipients);
+  const config = await getEmailConfig();
+  const contacts = await getAllCircleRecipients(recipients);
   const celebrantDirectEmail = (birthday.email || '').trim().toLowerCase();
 
   if (contacts.length === 0 && !celebrantDirectEmail) {
@@ -951,7 +954,7 @@ async function sendBirthdayReminder(birthday, recipients = [], daysUntil, custom
   }
 
   const attachments = [];
-  if (birthday.photo && !birthday.photo.startsWith('http')) {
+  if (birthday.photo && !birthday.photo.startsWith('http') && !birthday.photo.startsWith('data:')) {
     const photoFilename = birthday.photo.replace(/^\/+/, '').replace(/^uploads\//, '');
     const uploadsPath = (db && db.uploadsDir) ? db.uploadsDir : (process.env.VERCEL ? path.join('/tmp', 'uploads') : path.join(__dirname, '..', 'uploads'));
     const photoPath = path.join(uploadsPath, photoFilename);
@@ -994,14 +997,14 @@ async function sendBirthdayReminder(birthday, recipients = [], daysUntil, custom
     if (isToday && isBirthdayPerson) {
       // VIP Celebrant Wish (only on their actual birthday)
       subject = `✨ Happy Birthday, ${birthday.name}! — From the Zenitude Circle`;
-      htmlContent = generateBirthdayPersonWishEmailHtml(birthday, customMessage);
+      htmlContent = await generateBirthdayPersonWishEmailHtml(birthday, customMessage);
       birthdayPersonDelivered = true;
     } else {
       // Circle Member Intimation
       subject = isToday
         ? `🎉 Today's Birthday in Zenitude: Celebrating ${birthday.name}!`
         : `⏰ Upcoming Birthday in Zenitude: ${birthday.name} in ${daysUntil} Days (${formattedDate})`;
-      htmlContent = generateCircleIntimationEmailHtml(birthday, daysUntil, contact.name, customMessage);
+      htmlContent = await generateCircleIntimationEmailHtml(birthday, daysUntil, contact.name, customMessage);
     }
 
     const recipientAddress = contact.name ? `"${contact.name}" <${contact.email}>` : contact.email;
@@ -1026,7 +1029,7 @@ async function sendBirthdayReminder(birthday, recipients = [], daysUntil, custom
       await sendSingleEmailMessage({
         to: birthday.name ? `"${birthday.name}" <${birthday.email.trim()}>` : birthday.email.trim(),
         subject: `✨ Happy Birthday, ${birthday.name}! — From the Zenitude Circle`,
-        html: generateBirthdayPersonWishEmailHtml(birthday, customMessage),
+        html: await generateBirthdayPersonWishEmailHtml(birthday, customMessage),
         attachments: attachments
       });
       successCount++;
@@ -1050,7 +1053,6 @@ async function sendBirthdayReminder(birthday, recipients = [], daysUntil, custom
 }
 
 async function sendTestEmail(targetEmail) {
-  const config = getEmailConfig();
   const mockBirthday = {
     name: 'Aarav Sharma',
     date: '09-15',
@@ -1058,7 +1060,7 @@ async function sendTestEmail(targetEmail) {
     photo: null
   };
 
-  const htmlContent = generateCircleIntimationEmailHtml(mockBirthday, 0, 'Valued Member');
+  const htmlContent = await generateCircleIntimationEmailHtml(mockBirthday, 0, 'Valued Member');
 
   const result = await sendSingleEmailMessage({
     to: targetEmail || 'delivered@resend.dev',
@@ -1105,14 +1107,14 @@ function calculateDaysUntil(dateStr) {
 // AUTOMATED DAILY BIRTHDAY CHECK & CRON DISPATCH
 // ============================================================================
 async function runDailyBirthdayCheck() {
-  const config = getEmailConfig();
+  const config = await getEmailConfig();
   if (!config.masterReminder) {
     console.log('[Daily Check] Master reminders are disabled in settings. Skipping.');
     return { success: true, message: 'Master reminders disabled in settings', sentCount: 0 };
   }
 
   try {
-    const birthdays = db.prepare('SELECT * FROM birthdays WHERE reminder_enabled = 1').all();
+    const birthdays = await db.all('SELECT * FROM birthdays WHERE reminder_enabled = 1');
     let totalSent = 0;
     const triggeredList = [];
 

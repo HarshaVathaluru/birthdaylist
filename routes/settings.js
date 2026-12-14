@@ -5,34 +5,38 @@ const authenticateToken = require('../middleware/auth');
 const emailService = require('../services/emailService');
 
 // Public preview endpoint for email templates (accessible directly via browser new tab)
-router.get('/preview-email', (req, res) => {
-  const type = req.query.type || 'intimation';
-  const sampleBirthday = {
-    name: 'Aarav Sharma',
-    date: '09-15',
-    notes: 'Loves chocolate truffles, photography & road trips! 🎉',
-    photo: null
-  };
+router.get('/preview-email', async (req, res) => {
+  try {
+    const type = req.query.type || 'intimation';
+    const sampleBirthday = {
+      name: 'Aarav Sharma',
+      date: '09-15',
+      notes: 'Loves chocolate truffles, photography & road trips! 🎉',
+      photo: null
+    };
 
-  let html = '';
-  if (type === 'celebrant') {
-    html = emailService.generateBirthdayPersonWishEmailHtml(sampleBirthday);
-  } else if (type === 'upcoming') {
-    html = emailService.generateCircleIntimationEmailHtml(sampleBirthday, 2, 'Maya Patel');
-  } else {
-    html = emailService.generateCircleIntimationEmailHtml(sampleBirthday, 0, 'Maya Patel');
+    let html = '';
+    if (type === 'celebrant') {
+      html = await emailService.generateBirthdayPersonWishEmailHtml(sampleBirthday);
+    } else if (type === 'upcoming') {
+      html = await emailService.generateCircleIntimationEmailHtml(sampleBirthday, 2, 'Maya Patel');
+    } else {
+      html = await emailService.generateCircleIntimationEmailHtml(sampleBirthday, 0, 'Maya Patel');
+    }
+
+    res.setHeader('Content-Type', 'text/html');
+    res.send(html);
+  } catch (err) {
+    res.status(500).send('Failed to render email preview');
   }
-
-  res.setHeader('Content-Type', 'text/html');
-  res.send(html);
 });
 
 // Protect remaining settings endpoints
 router.use(authenticateToken);
 
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   try {
-    const config = emailService.getEmailConfig();
+    const config = await emailService.getEmailConfig();
     const hasBrevo = !!(config.brevoApiKey && config.brevoApiKey.startsWith('xkeysib-'));
     const hasResend = !!(config.resendApiKey && config.resendApiKey.startsWith('re_'));
     const hasSmtp = !!(config.host && config.user && config.pass);
@@ -52,31 +56,32 @@ router.get('/', (req, res) => {
       has_key: hasBrevo || hasResend,
       key_preview: hasBrevo ? `xkeysib-••••••••${config.brevoApiKey.slice(-4)}` : (hasResend ? `re_••••••••${config.resendApiKey.slice(-4)}` : (hasSmtp ? 'SMTP App Password Loaded' : 'None')),
       source: 'Stored securely in .env / Environment Variables',
-      status: (hasBrevo || hasResend || hasSmtp) ? 'Connected & Active' : 'Pending Configuration'
+      status: (hasBrevo || hasResend || hasSmtp) ? 'Connected & Active' : 'Pending Configuration',
+      storage_mode: db.storageMode,
+      is_postgres: db.isPostgres,
+      is_ephemeral: db.isEphemeral
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-router.put('/', (req, res) => {
+router.put('/', async (req, res) => {
   const updates = req.body;
   if (!updates || typeof updates !== 'object') {
     return res.status(400).json({ error: 'Invalid settings payload.' });
   }
 
   try {
-    const stmt = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
-    
-    const transaction = db.transaction((settings) => {
-      for (const [key, value] of Object.entries(settings)) {
+    const upsertSql = 'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value';
+
+    await db.transaction(async (tx) => {
+      for (const [key, value] of Object.entries(updates)) {
         if (value !== undefined && value !== null) {
-          stmt.run(key, String(value).trim());
+          await tx.run(upsertSql, key, String(value).trim());
         }
       }
     });
-    
-    transaction(updates);
 
     // Sync in-memory environment variables immediately
     if (updates.resend_api_key !== undefined) {

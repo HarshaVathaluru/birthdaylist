@@ -3,9 +3,9 @@ const router = express.Router();
 const db = require('../db');
 
 // GET /api/memories - Fetch all memories
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   try {
-    const memories = db.prepare('SELECT * FROM memories ORDER BY created_at DESC').all();
+    const memories = await db.all('SELECT * FROM memories ORDER BY created_at DESC');
     res.json(memories);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -13,7 +13,7 @@ router.get('/', (req, res) => {
 });
 
 // POST /api/memories - Add a new memory
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
   const { title, category, caption, author_name, date_str, photo_data, badge_tag } = req.body;
 
   if (!title || !title.trim()) {
@@ -29,12 +29,11 @@ router.post('/', (req, res) => {
   const memoryBadge = (badge_tag || 'TEAM HIGHLIGHT').trim().toUpperCase().slice(0, 30);
 
   try {
-    const stmt = db.prepare(`
+    const info = await db.run(`
       INSERT INTO memories (title, category, caption, author_name, date_str, photo_data, badge_tag)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
-    const info = stmt.run(memoryTitle, memoryCategory, memoryCaption, memoryAuthor, memoryDate, memoryPhoto, memoryBadge);
-    const newMemory = db.prepare('SELECT * FROM memories WHERE id = ?').get(info.lastInsertRowid);
+    `, memoryTitle, memoryCategory, memoryCaption, memoryAuthor, memoryDate, memoryPhoto, memoryBadge);
+    const newMemory = await db.get('SELECT * FROM memories WHERE id = ?', info.lastInsertRowid);
     res.status(201).json(newMemory);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -42,10 +41,13 @@ router.post('/', (req, res) => {
 });
 
 // DELETE /api/memories/purge/older-than?days=30
-router.delete('/purge/older-than', (req, res) => {
-  const days = parseInt(req.query.days || req.body.days, 10) || 30;
+router.delete('/purge/older-than', async (req, res) => {
+  const days = parseInt(req.query.days || (req.body && req.body.days), 10) || 30;
   try {
-    const result = db.prepare(`DELETE FROM memories WHERE created_at < datetime('now', '-' || ? || ' days')`).run(days);
+    const sql = db.isPostgres
+      ? "DELETE FROM memories WHERE created_at < NOW() - ($1 * INTERVAL '1 day')"
+      : "DELETE FROM memories WHERE created_at < datetime('now', '-' || ? || ' days')";
+    const result = await db.run(sql, days);
     res.json({
       purgedCount: result.changes,
       message: `Successfully deleted ${result.changes} memory/memories older than ${days} days.`
@@ -56,9 +58,9 @@ router.delete('/purge/older-than', (req, res) => {
 });
 
 // DELETE /api/memories/purge/all
-router.delete('/purge/all', (req, res) => {
+router.delete('/purge/all', async (req, res) => {
   try {
-    const result = db.prepare('DELETE FROM memories').run();
+    const result = await db.run('DELETE FROM memories');
     res.json({
       purgedCount: result.changes,
       message: `Successfully deleted all ${result.changes} memories.`
@@ -69,9 +71,9 @@ router.delete('/purge/all', (req, res) => {
 });
 
 // DELETE /api/memories/:id
-router.delete('/:id', (req, res) => {
+router.delete('/:id', async (req, res) => {
   try {
-    const result = db.prepare('DELETE FROM memories WHERE id = ?').run(req.params.id);
+    const result = await db.run('DELETE FROM memories WHERE id = ?', req.params.id);
     if (result.changes === 0) {
       return res.status(404).json({ error: 'Memory not found' });
     }
@@ -82,4 +84,3 @@ router.delete('/:id', (req, res) => {
 });
 
 module.exports = router;
-

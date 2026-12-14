@@ -223,7 +223,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function fetchBirthdays() {
     try {
-      const response = await fetch('/api/birthdays');
+      const response = await fetch('/api/birthdays', { cache: 'no-store' });
       if (response.ok) {
         birthdays = await response.json();
       } else {

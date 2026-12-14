@@ -21,8 +21,10 @@ app.use(express.urlencoded({ limit: '50mb', extended: true }));
 // Static directories
 app.use(express.static(path.join(__dirname, 'public')));
 const uploadsDir = (db && db.uploadsDir) ? db.uploadsDir : (process.env.VERCEL ? path.join('/tmp', 'uploads') : path.join(__dirname, 'uploads'));
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
+if (!db.isPostgres && !fs.existsSync(uploadsDir)) {
+  try {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  } catch (e) {}
 }
 app.use('/uploads', express.static(uploadsDir));
 
@@ -31,6 +33,20 @@ const { router: messagesRoutes, purgeOldMessages } = require('./routes/messages'
 const circleMembersRoutes = require('./routes/circleMembers');
 const memoriesRoutes = require('./routes/memories');
 const aiRoutes = require('./routes/ai');
+
+// Prevent stale HTTP caching on API responses and ensure DB schema is ready on cold starts
+app.use('/api', async (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  try {
+    await db.ready();
+    next();
+  } catch (err) {
+    console.error('[DB Ready Error]:', err);
+    res.status(500).json({ error: 'Database initialization failed: ' + err.message });
+  }
+});
 
 // HTML Routes
 app.get(['/intent', '/our-intent', '/intent.html'], (req, res) => {
@@ -53,6 +69,17 @@ app.get(['/admin', '/admin.html'], (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'admin.html'));
 });
 
+// Health / storage diagnostic endpoint
+app.get('/api/health', (req, res) => {
+  res.json({
+    ok: true,
+    storageMode: db.storageMode,
+    isPostgres: db.isPostgres,
+    isVercel: db.isVercel,
+    isEphemeral: db.isEphemeral
+  });
+});
+
 // Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/birthdays', birthdaysRoutes);
@@ -65,9 +92,15 @@ app.use('/api/ai', aiRoutes);
 
 // Start Cron Job & 3-Day Message Auto-Clear Policy (Runs in persistent servers like Render/VPS)
 if (require.main === module && !process.env.VERCEL) {
-  emailService.startCronJob();
-  purgeOldMessages();
-  setInterval(purgeOldMessages, 60 * 60 * 1000); // Check and purge expired messages hourly
+  db.ready()
+    .then(() => {
+      emailService.startCronJob();
+      purgeOldMessages();
+      setInterval(purgeOldMessages, 60 * 60 * 1000); // Check and purge expired messages hourly
+    })
+    .catch((err) => {
+      console.error('[Startup Error]:', err);
+    });
 }
 
 // Error handling middleware

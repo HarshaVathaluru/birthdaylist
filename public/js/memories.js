@@ -23,7 +23,7 @@
   // Load existing memories from server on start
   async function loadServerMemories() {
     try {
-      const res = await fetch('/api/memories');
+      const res = await fetch('/api/memories', { cache: 'no-store' });
       if (res.ok) {
         const memories = await res.json();
         if (grid) {

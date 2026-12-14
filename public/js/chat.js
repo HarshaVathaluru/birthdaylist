@@ -190,7 +190,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function fetchMessages() {
     try {
-      const res = await fetch('/api/messages');
+      const res = await fetch('/api/messages', { cache: 'no-store' });
       if (res.ok) {
         const messages = await res.json();
         renderMessages(messages);

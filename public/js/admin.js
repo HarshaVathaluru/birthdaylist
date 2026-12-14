@@ -169,7 +169,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     try {
-      const res = await fetch(url, { ...options, headers });
+      const res = await fetch(url, { cache: 'no-store', ...options, headers });
 
       if (res.status === 401 || res.status === 403) {
         token = null;
@@ -388,11 +388,24 @@ document.addEventListener('DOMContentLoaded', () => {
   function showDashboard() {
     loginView.classList.add('hidden');
     dashboardView.classList.remove('hidden');
+    checkStorageHealth();
     fetchBirthdays();
     fetchCircleMembers();
     fetchCircleMessages();
     fetchMemoriesList();
     loadSettings();
+  }
+
+  async function checkStorageHealth() {
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      if (!res.ok) return;
+      const health = await res.json();
+      const banner = document.getElementById('vercel-ephemeral-banner');
+      if (banner) {
+        banner.classList.toggle('hidden', !health.isEphemeral);
+      }
+    } catch (e) {}
   }
 
   // ===== BIRTHDAYS DATA & CRUD =====
@@ -803,8 +816,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  let photoRemoved = false;
+
   function openBirthdayModal(bday = null) {
     birthdayForm.reset();
+    photoInput.value = '';
+    photoRemoved = false;
     photoPreview.innerHTML = '<span>📷</span>';
     removePhotoBtn.classList.add('hidden');
     closeCalendarPopover();
@@ -877,6 +894,7 @@ document.addEventListener('DOMContentLoaded', () => {
     photoInput.addEventListener('change', () => {
       const file = photoInput.files[0];
       if (file) {
+        photoRemoved = false;
         const reader = new FileReader();
         reader.onload = (e) => {
           photoPreview.innerHTML = `<img src="${e.target.result}" alt="Preview">`;
@@ -889,6 +907,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (removePhotoBtn) {
     removePhotoBtn.addEventListener('click', () => {
       photoInput.value = '';
+      photoRemoved = true;
       photoPreview.innerHTML = '<span>📷</span>';
       removePhotoBtn.classList.add('hidden');
     });
@@ -940,6 +959,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (photoInput.files[0]) {
       formData.append('photo', photoInput.files[0]);
+    } else if (photoRemoved) {
+      formData.append('remove_photo', '1');
     }
 
     const url = isEdit ? `/api/birthdays/${id}` : '/api/birthdays';
@@ -1490,7 +1511,7 @@ document.addEventListener('DOMContentLoaded', () => {
           notes: (item.notes || item.note || item.description || '').trim() || null,
           remind_days_before: parseInt(item.remind_days_before || item.advance_days || item.alertDays || 2, 10),
           reminder_enabled: item.reminder_enabled !== undefined ? (item.reminder_enabled ? 1 : 0) : 1
-        })).filter(b => b.name && b.date && b.date !== '01-01');
+        })).filter(b => b.name && b.date);
       } catch (e) {}
     }
 

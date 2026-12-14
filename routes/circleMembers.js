@@ -2,11 +2,12 @@ const express = require('express');
 const router = express.Router();
 const db = require('../db');
 const authenticateToken = require('../middleware/auth');
+const emailService = require('../services/emailService');
 
 // GET all circle members
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   try {
-    const members = db.prepare('SELECT * FROM circle_members ORDER BY name ASC').all();
+    const members = await db.all('SELECT * FROM circle_members ORDER BY name ASC');
     res.json(members);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -14,25 +15,25 @@ router.get('/', (req, res) => {
 });
 
 // POST add single or batch circle members
-router.post('/', authenticateToken, (req, res) => {
+router.post('/', authenticateToken, async (req, res) => {
   const { name, email, raw_text } = req.body;
 
   try {
-    const insertStmt = db.prepare(`
+    const insertSql = `
       INSERT INTO circle_members (name, email)
       VALUES (?, ?)
       ON CONFLICT(email) DO UPDATE SET name = excluded.name
-    `);
+    `;
 
     let addedCount = 0;
 
     if (raw_text) {
       const lines = String(raw_text).split(/[\n\r]+/).map(l => l.trim()).filter(Boolean);
-      const transaction = db.transaction(() => {
+      await db.transaction(async (tx) => {
         for (const line of lines) {
           const angleMatch = line.match(/^([^<]+)<([^>]+)>$/);
           if (angleMatch) {
-            insertStmt.run(angleMatch[1].trim(), angleMatch[2].trim());
+            await tx.run(insertSql, angleMatch[1].trim(), angleMatch[2].trim());
             addedCount++;
           } else if (line.includes(',')) {
             const parts = line.split(',');
@@ -40,20 +41,19 @@ router.post('/', authenticateToken, (req, res) => {
               const p0 = parts[0].trim();
               const p1 = parts[1].trim();
               if (p1.includes('@')) {
-                insertStmt.run(p0, p1);
+                await tx.run(insertSql, p0, p1);
                 addedCount++;
               } else if (p0.includes('@')) {
-                insertStmt.run(p1, p0);
+                await tx.run(insertSql, p1, p0);
                 addedCount++;
               }
             }
           } else if (line.includes('@')) {
-            insertStmt.run(null, line);
+            await tx.run(insertSql, null, line);
             addedCount++;
           }
         }
       });
-      transaction();
       return res.json({ success: true, count: addedCount, message: `Saved ${addedCount} circle member(s)` });
     }
 
@@ -61,14 +61,12 @@ router.post('/', authenticateToken, (req, res) => {
       return res.status(400).json({ error: 'Valid email is required' });
     }
 
-    insertStmt.run(name ? String(name).trim() : null, String(email).trim());
+    await db.run(insertSql, name ? String(name).trim() : null, String(email).trim());
     res.json({ success: true, message: 'Circle member added successfully' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
-
-const emailService = require('../services/emailService');
 
 // POST trigger manual celebration email for upcoming/selected celebrant to all circle members
 router.post('/trigger-broadcast', authenticateToken, async (req, res) => {
@@ -77,10 +75,10 @@ router.post('/trigger-broadcast', authenticateToken, async (req, res) => {
     let birthday = null;
 
     if (birthday_id) {
-      birthday = db.prepare('SELECT * FROM birthdays WHERE id = ?').get(birthday_id);
+      birthday = await db.get('SELECT * FROM birthdays WHERE id = ?', birthday_id);
     } else {
       // Find the nearest upcoming / today's birthday
-      const allBirthdays = db.prepare('SELECT * FROM birthdays WHERE reminder_enabled = 1').all();
+      const allBirthdays = await db.all('SELECT * FROM birthdays WHERE reminder_enabled = 1');
       if (allBirthdays.length > 0) {
         allBirthdays.sort((a, b) => emailService.calculateDaysUntil(a.date) - emailService.calculateDaysUntil(b.date));
         birthday = allBirthdays[0];
@@ -119,9 +117,9 @@ router.post('/trigger-broadcast', authenticateToken, async (req, res) => {
 });
 
 // DELETE circle member
-router.delete('/:id', authenticateToken, (req, res) => {
+router.delete('/:id', authenticateToken, async (req, res) => {
   try {
-    db.prepare('DELETE FROM circle_members WHERE id = ?').run(req.params.id);
+    await db.run('DELETE FROM circle_members WHERE id = ?', req.params.id);
     res.json({ success: true, message: 'Member deleted from circle directory' });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -129,5 +127,3 @@ router.delete('/:id', authenticateToken, (req, res) => {
 });
 
 module.exports = router;
-
-
