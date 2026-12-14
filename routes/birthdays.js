@@ -285,14 +285,15 @@ router.post('/bulk-import', authenticateToken, async (req, res) => {
 
   try {
     const insertBirthdaySql = `
-      INSERT INTO birthdays (name, email, date, remind_days_before, notes, reminder_enabled)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO birthdays (name, email, date, remind_days_before, photo, notes, reminder_enabled)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `;
     const updateBirthdaySql = `
       UPDATE birthdays 
       SET email = COALESCE(?, email), 
           date = ?, 
           remind_days_before = ?, 
+          photo = COALESCE(?, photo),
           notes = COALESCE(?, notes), 
           reminder_enabled = ?
       WHERE id = ?
@@ -317,17 +318,18 @@ router.post('/bulk-import', authenticateToken, async (req, res) => {
         const date = normalizeDateStr(String(item.date).trim());
         const email = item.email ? String(item.email).trim() : null;
         const notes = item.notes ? String(item.notes).trim() : null;
+        const photo = (item.photo && (String(item.photo).startsWith('data:') || String(item.photo).startsWith('http'))) ? String(item.photo) : null;
         const alertDays = item.remind_days_before ? parseInt(item.remind_days_before, 10) : (item.advance_days ? parseInt(item.advance_days, 10) : 2);
         const reminder = item.reminder_enabled !== undefined ? (item.reminder_enabled ? 1 : 0) : (item.is_active !== undefined ? (item.is_active ? 1 : 0) : 1);
 
         const existing = await tx.get(findExistingSql, name, email || '');
         let birthdayId;
         if (existing) {
-          await tx.run(updateBirthdaySql, email, date, alertDays, notes, reminder, existing.id);
+          await tx.run(updateBirthdaySql, email, date, alertDays, photo, notes, reminder, existing.id);
           birthdayId = existing.id;
           updatedCount++;
         } else {
-          const info = await tx.run(insertBirthdaySql, name, email, date, alertDays, notes, reminder);
+          const info = await tx.run(insertBirthdaySql, name, email, date, alertDays, photo, notes, reminder);
           birthdayId = info.lastInsertRowid;
           importedCount++;
         }
@@ -464,8 +466,8 @@ function parseRecipientsInput(input) {
 
 // POST new birthday
 router.post('/', authenticateToken, upload.single('photo'), async (req, res) => {
-  const { name, email, date, remind_days_before, notes, reminder_enabled, recipients } = req.body;
-  const photo = fileToStoredPhoto(req.file);
+  const { name, email, date, remind_days_before, notes, reminder_enabled, recipients, photo_data } = req.body;
+  const photo = req.file ? fileToStoredPhoto(req.file) : (photo_data && String(photo_data).startsWith('data:') ? String(photo_data) : null);
   const reminder = reminder_enabled === 'false' || reminder_enabled === '0' ? 0 : 1;
   const normalizedDate = normalizeDateStr(date);
   const celebrantEmail = email ? email.trim() : null;
@@ -501,7 +503,7 @@ router.post('/', authenticateToken, upload.single('photo'), async (req, res) => 
 
 // PUT update birthday
 router.put('/:id', authenticateToken, upload.single('photo'), async (req, res) => {
-  const { name, email, date, remind_days_before, notes, reminder_enabled, recipients, remove_photo } = req.body;
+  const { name, email, date, remind_days_before, notes, reminder_enabled, recipients, remove_photo, photo_data } = req.body;
   const id = req.params.id;
   const reminder = reminder_enabled === 'false' || reminder_enabled === '0' ? 0 : 1;
   const normalizedDate = normalizeDateStr(date);
@@ -525,6 +527,9 @@ router.put('/:id', authenticateToken, upload.single('photo'), async (req, res) =
     let photo = existing.photo;
     if (req.file) {
       photo = fileToStoredPhoto(req.file);
+      unlinkLocalPhoto(existing.photo);
+    } else if (photo_data && String(photo_data).startsWith('data:')) {
+      photo = String(photo_data);
       unlinkLocalPhoto(existing.photo);
     } else if (remove_photo === '1' || remove_photo === 'true') {
       unlinkLocalPhoto(existing.photo);

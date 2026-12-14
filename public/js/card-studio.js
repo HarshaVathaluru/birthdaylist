@@ -431,6 +431,13 @@
       });
 
       if (res.ok) {
+        const created = await res.json().catch(() => null);
+        if (window.ZenitudeStore) {
+          window.ZenitudeStore.addMessage(created || {
+            name: currentCardData.author || 'Zenitude VIP Studio',
+            message: message
+          });
+        }
         closeStudio();
         if (window.showZenitudeNotification) {
           window.showZenitudeNotification({

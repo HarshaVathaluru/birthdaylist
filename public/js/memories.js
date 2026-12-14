@@ -20,19 +20,37 @@
   const lightboxModal = document.getElementById('photo-lightbox-modal');
   const closeLightboxBtn = document.getElementById('close-lightbox-btn');
 
-  // Load existing memories from server on start
+  // Load existing memories from server / localStorage on start
   async function loadServerMemories() {
+    const store = window.ZenitudeStore;
     try {
-      const res = await fetch('/api/memories', { cache: 'no-store' });
-      if (res.ok) {
-        const memories = await res.json();
-        if (grid) {
-          grid.innerHTML = '';
-          memories.forEach(m => renderMemoryCard(m, false));
-        }
+      const [healthRes, res] = await Promise.all([
+        fetch('/api/health', { cache: 'no-store' }).catch(() => null),
+        fetch('/api/memories', { cache: 'no-store' })
+      ]);
+      const health = healthRes && healthRes.ok ? await healthRes.json().catch(() => null) : null;
+      const isEphemeral = health ? !!health.isEphemeral : false;
+
+      let memories = [];
+      if (isEphemeral && store && store.hasStored('memories')) {
+        memories = store.getMemories();
+      } else if (res.ok) {
+        memories = await res.json();
+        if (store) store.setMemories(memories);
+      } else if (store) {
+        memories = store.getMemories();
+      }
+
+      if (grid) {
+        grid.innerHTML = '';
+        memories.forEach(m => renderMemoryCard(m, false));
       }
     } catch (e) {
       console.warn('[Memories] Error loading from server:', e);
+      if (store && grid) {
+        grid.innerHTML = '';
+        store.getMemories().forEach(m => renderMemoryCard(m, false));
+      }
     }
   }
 
@@ -92,7 +110,10 @@
           onConfirm: async () => {
             try {
               const res = await fetch(`/api/memories/${m.id}`, { method: 'DELETE' });
-              if (res.ok) {
+              if (res.ok || res.status === 404) {
+                if (window.ZenitudeStore) {
+                  window.ZenitudeStore.deleteMemory(m.id);
+                }
                 card.style.transition = 'all 0.3s ease';
                 card.style.opacity = '0';
                 card.style.transform = 'scale(0.8)';
@@ -424,7 +445,8 @@
         });
 
         const createdMemory = res.ok ? await res.json() : payload;
-        renderMemoryCard(createdMemory, true);
+        const savedMemory = window.ZenitudeStore ? window.ZenitudeStore.addMemory(createdMemory) : createdMemory;
+        renderMemoryCard(savedMemory, true);
 
         // Play Confetti
         if (typeof confetti === 'function') {

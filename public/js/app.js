@@ -222,16 +222,33 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function fetchBirthdays() {
+    const store = window.ZenitudeStore;
     try {
-      const response = await fetch('/api/birthdays', { cache: 'no-store' });
-      if (response.ok) {
-        birthdays = await response.json();
+      const [healthRes, response] = await Promise.all([
+        fetch('/api/health', { cache: 'no-store' }).catch(() => null),
+        fetch('/api/birthdays', { cache: 'no-store' })
+      ]);
+      const health = healthRes && healthRes.ok ? await healthRes.json().catch(() => null) : null;
+      const isEphemeral = health ? !!health.isEphemeral : false;
+
+      if (isEphemeral && store && store.hasStored('birthdays')) {
+        birthdays = store.getBirthdays();
+      } else if (response.ok) {
+        const serverData = await response.json();
+        if (isEphemeral && store && (!Array.isArray(serverData) || serverData.length === 0) && store.hasStored('birthdays')) {
+          birthdays = store.getBirthdays();
+        } else {
+          birthdays = Array.isArray(serverData) ? serverData : [];
+          if (store && (birthdays.length > 0 || !isEphemeral)) {
+            birthdays = store.setBirthdays(birthdays);
+          }
+        }
       } else {
-        birthdays = [];
+        birthdays = store ? store.getBirthdays() : [];
       }
     } catch (error) {
-      console.warn('Could not fetch birthdays from API', error);
-      birthdays = [];
+      console.warn('Could not fetch birthdays from API, using localStorage fallback', error);
+      birthdays = store ? store.getBirthdays() : [];
     }
     birthdays.sort((a, b) => a.days_until - b.days_until);
   }

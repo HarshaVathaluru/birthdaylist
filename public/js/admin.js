@@ -385,10 +385,26 @@ document.addEventListener('DOMContentLoaded', () => {
     dashboardView.classList.add('hidden');
   }
 
-  function showDashboard() {
+  let isEphemeralBackend = false;
+  let healthCheckPromise = null;
+
+  function ensureStorageHealth() {
+    if (!healthCheckPromise) {
+      healthCheckPromise = fetch('/api/health', { cache: 'no-store' })
+        .then(r => (r.ok ? r.json() : null))
+        .then(h => {
+          isEphemeralBackend = !!(h && h.isEphemeral);
+          return h;
+        })
+        .catch(() => null);
+    }
+    return healthCheckPromise;
+  }
+
+  async function showDashboard() {
     loginView.classList.add('hidden');
     dashboardView.classList.remove('hidden');
-    checkStorageHealth();
+    await ensureStorageHealth();
     fetchBirthdays();
     fetchCircleMembers();
     fetchCircleMessages();
@@ -396,23 +412,36 @@ document.addEventListener('DOMContentLoaded', () => {
     loadSettings();
   }
 
-  async function checkStorageHealth() {
-    try {
-      const res = await fetch('/api/health', { cache: 'no-store' });
-      if (!res.ok) return;
-      const health = await res.json();
-      const banner = document.getElementById('vercel-ephemeral-banner');
-      if (banner) {
-        banner.classList.toggle('hidden', !health.isEphemeral);
-      }
-    } catch (e) {}
-  }
-
   // ===== BIRTHDAYS DATA & CRUD =====
   async function fetchBirthdays() {
+    await ensureStorageHealth();
+    const store = window.ZenitudeStore;
+
+    if (isEphemeralBackend && store && store.hasStored('birthdays')) {
+      birthdays = store.getBirthdays();
+      updateStats();
+      renderBirthdaysTable();
+      // Keep warm server instance synced in background for email dispatch
+      const res = await apiFetch('/api/birthdays');
+      if (res.ok && Array.isArray(res.data) && res.data.length === 0 && birthdays.length > 0) {
+        birthdays = await store.syncBirthdaysToServer(apiFetch);
+        updateStats();
+        renderBirthdaysTable();
+      }
+      return;
+    }
+
     const res = await apiFetch('/api/birthdays');
-    if (res.ok && res.data) {
-      birthdays = res.data;
+    if (res.ok && Array.isArray(res.data)) {
+      if (isEphemeralBackend && store && res.data.length === 0 && store.hasStored('birthdays')) {
+        birthdays = store.getBirthdays();
+      } else {
+        birthdays = store ? store.setBirthdays(res.data) : res.data;
+      }
+      updateStats();
+      renderBirthdaysTable();
+    } else if (store && store.hasStored('birthdays')) {
+      birthdays = store.getBirthdays();
       updateStats();
       renderBirthdaysTable();
     } else if (res.error && res.status !== 401) {
@@ -566,7 +595,15 @@ document.addEventListener('DOMContentLoaded', () => {
       confirmText: 'Dispatch Email',
       confirmColor: 'linear-gradient(135deg, #EA580C, #F59E0B)',
       onConfirm: async () => {
-        const res = await apiFetch(`/api/birthdays/${bday.id}/send-email`, {
+        const store = window.ZenitudeStore;
+        let targetId = bday.id;
+        if (isEphemeralBackend && store) {
+          const synced = await store.syncBirthdaysToServer(apiFetch);
+          await store.syncCircleMembersToServer(apiFetch);
+          const match = synced.find(x => x.name && x.name.toLowerCase() === (bday.name || '').toLowerCase());
+          if (match) targetId = match.id;
+        }
+        const res = await apiFetch(`/api/birthdays/${targetId}/send-email`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({})
@@ -588,12 +625,20 @@ document.addEventListener('DOMContentLoaded', () => {
       icon: '🗑️',
       confirmText: 'Delete Celebrant',
       onConfirm: async () => {
+        const store = window.ZenitudeStore;
         const res = await apiFetch(`/api/birthdays/${id}`, {
           method: 'DELETE'
         });
-        if (res.ok) {
+        if (res.ok || (isEphemeralBackend && res.status === 404)) {
+          if (store) {
+            store.deleteBirthday(id);
+            birthdays = store.getBirthdays();
+            updateStats();
+            renderBirthdaysTable();
+          } else {
+            fetchBirthdays();
+          }
           showToast('Birthday deleted.', 'success');
-          fetchBirthdays();
         } else if (res.status !== 401) {
           showToast(res.error || 'Failed to delete birthday.', 'error');
         }
@@ -943,38 +988,82 @@ document.addEventListener('DOMContentLoaded', () => {
   // Birthday Form Submit
   birthdayForm.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const store = window.ZenitudeStore;
     const id = birthdayIdInput.value;
     const isEdit = !!id;
 
+    const nameVal = document.getElementById('name').value.trim();
+    const emailVal = document.getElementById('email').value.trim();
     const rawDate = document.getElementById('date').value.trim();
     const normalizedDate = normalizeDateInput(rawDate);
+    const remindDaysVal = document.getElementById('remind_days_before').value;
+    const notesVal = document.getElementById('notes').value.trim();
+    const reminderVal = document.getElementById('is_active').checked ? '1' : '0';
 
-    const formData = new FormData();
-    formData.append('name', document.getElementById('name').value.trim());
-    formData.append('email', document.getElementById('email').value.trim());
-    formData.append('date', normalizedDate);
-    formData.append('remind_days_before', document.getElementById('remind_days_before').value);
-    formData.append('notes', document.getElementById('notes').value.trim());
-    formData.append('reminder_enabled', document.getElementById('is_active').checked ? '1' : '0');
-
+    let resizedPhotoData = null;
     if (photoInput.files[0]) {
-      formData.append('photo', photoInput.files[0]);
-    } else if (photoRemoved) {
-      formData.append('remove_photo', '1');
+      resizedPhotoData = store ? await store.fileToResizedDataUrl(photoInput.files[0]) : null;
     }
+
+    const buildFormData = () => {
+      const fd = new FormData();
+      fd.append('name', nameVal);
+      fd.append('email', emailVal);
+      fd.append('date', normalizedDate);
+      fd.append('remind_days_before', remindDaysVal);
+      fd.append('notes', notesVal);
+      fd.append('reminder_enabled', reminderVal);
+      if (resizedPhotoData) {
+        fd.append('photo_data', resizedPhotoData);
+      } else if (photoInput.files[0]) {
+        fd.append('photo', photoInput.files[0]);
+      } else if (photoRemoved) {
+        fd.append('remove_photo', '1');
+      }
+      return fd;
+    };
 
     const url = isEdit ? `/api/birthdays/${id}` : '/api/birthdays';
     const method = isEdit ? 'PUT' : 'POST';
 
-    const res = await apiFetch(url, {
+    let res = await apiFetch(url, {
       method,
-      body: formData
+      body: buildFormData()
     });
 
+    // If serverless cold-started and lost the previous /tmp ID during edit, re-create on server
+    if (isEdit && res.status === 404 && isEphemeralBackend) {
+      res = await apiFetch('/api/birthdays', {
+        method: 'POST',
+        body: buildFormData()
+      });
+    }
+
     if (res.ok) {
+      if (store) {
+        const existingLocal = isEdit ? birthdays.find(b => String(b.id) === String(id)) : null;
+        if (isEdit && res.data && String(res.data.id) !== String(id)) {
+          store.deleteBirthday(id);
+        }
+        store.upsertBirthday({
+          ...(res.data || {}),
+          id: (res.data && res.data.id) || (isEdit ? id : undefined),
+          name: nameVal,
+          email: emailVal || null,
+          date: normalizedDate,
+          remind_days_before: parseInt(remindDaysVal || '2', 10),
+          notes: notesVal || null,
+          reminder_enabled: reminderVal === '1' ? 1 : 0,
+          photo: photoRemoved ? null : (resizedPhotoData || (res.data && res.data.photo) || (existingLocal && existingLocal.photo) || null)
+        });
+        birthdays = store.getBirthdays();
+        updateStats();
+        renderBirthdaysTable();
+      } else {
+        fetchBirthdays();
+      }
       showToast(isEdit ? 'Celebrant updated!' : 'Celebrant added!', 'success');
       closeBirthdayModal();
-      fetchBirthdays();
     } else if (res.status !== 401) {
       showToast(res.error || 'Failed to save birthday.', 'error');
     }
@@ -982,9 +1071,32 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // ===== AUTO-TRIGGER CIRCLE MEMBERS DIRECTORY =====
   async function fetchCircleMembers() {
+    await ensureStorageHealth();
+    const store = window.ZenitudeStore;
+
+    if (isEphemeralBackend && store && store.hasStored('circleMembers')) {
+      circleMembers = store.getCircleMembers();
+      if (badgeCircleCount) badgeCircleCount.textContent = circleMembers.length;
+      if (statRecipients) statRecipients.textContent = circleMembers.length;
+      renderCircleMembersTable();
+      const res = await apiFetch('/api/circle-members');
+      if (res.ok && Array.isArray(res.data) && res.data.length === 0 && circleMembers.length > 0) {
+        circleMembers = await store.syncCircleMembersToServer(apiFetch);
+        if (badgeCircleCount) badgeCircleCount.textContent = circleMembers.length;
+        if (statRecipients) statRecipients.textContent = circleMembers.length;
+        renderCircleMembersTable();
+      }
+      return;
+    }
+
     const res = await apiFetch('/api/circle-members');
-    if (res.ok && res.data) {
-      circleMembers = res.data;
+    if (res.ok && Array.isArray(res.data)) {
+      circleMembers = store ? store.setCircleMembers(res.data) : res.data;
+      if (badgeCircleCount) badgeCircleCount.textContent = circleMembers.length;
+      if (statRecipients) statRecipients.textContent = circleMembers.length;
+      renderCircleMembersTable();
+    } else if (store && store.hasStored('circleMembers')) {
+      circleMembers = store.getCircleMembers();
       if (badgeCircleCount) badgeCircleCount.textContent = circleMembers.length;
       if (statRecipients) statRecipients.textContent = circleMembers.length;
       renderCircleMembersTable();
@@ -1029,12 +1141,21 @@ document.addEventListener('DOMContentLoaded', () => {
           icon: '🗑️',
           confirmText: 'Remove Member',
           onConfirm: async () => {
+            const store = window.ZenitudeStore;
             const res = await apiFetch(`/api/circle-members/${member.id}`, {
               method: 'DELETE'
             });
-            if (res.ok) {
+            if (res.ok || (isEphemeralBackend && res.status === 404)) {
+              if (store) {
+                store.deleteCircleMember(member.id);
+                circleMembers = store.getCircleMembers();
+                if (badgeCircleCount) badgeCircleCount.textContent = circleMembers.length;
+                if (statRecipients) statRecipients.textContent = circleMembers.length;
+                renderCircleMembersTable();
+              } else {
+                fetchCircleMembers();
+              }
               showToast('Member removed from directory.', 'success');
-              fetchCircleMembers();
             } else if (res.status !== 401) {
               showToast(res.error || 'Error removing member.', 'error');
             }
@@ -1061,9 +1182,20 @@ document.addEventListener('DOMContentLoaded', () => {
       });
 
       if (res.ok) {
+        if (window.ZenitudeStore) {
+          window.ZenitudeStore.upsertCircleMembers([{ name: name || null, email }]);
+        }
         showToast('Circle member added!', 'success');
         circleMemberForm.reset();
-        fetchCircleMembers();
+        const serverMembers = await apiFetch('/api/circle-members');
+        if (serverMembers.ok && Array.isArray(serverMembers.data) && window.ZenitudeStore) {
+          circleMembers = window.ZenitudeStore.setCircleMembers(serverMembers.data);
+          if (badgeCircleCount) badgeCircleCount.textContent = circleMembers.length;
+          if (statRecipients) statRecipients.textContent = circleMembers.length;
+          renderCircleMembersTable();
+        } else {
+          fetchCircleMembers();
+        }
       } else if (res.status !== 401) {
         showToast(res.error || 'Failed to add member.', 'error');
       }
@@ -1085,9 +1217,33 @@ document.addEventListener('DOMContentLoaded', () => {
       });
 
       if (res.ok) {
+        if (window.ZenitudeStore) {
+          const parsedEntries = raw.split(/[\n\r]+/).map(l => l.trim()).filter(Boolean).map(line => {
+            const angleMatch = line.match(/^([^<]+)<([^>]+)>$/);
+            if (angleMatch) return { name: angleMatch[1].trim(), email: angleMatch[2].trim() };
+            if (line.includes(',')) {
+              const parts = line.split(',');
+              const p0 = parts[0].trim();
+              const p1 = (parts[1] || '').trim();
+              if (p1.includes('@')) return { name: p0, email: p1 };
+              if (p0.includes('@')) return { name: p1, email: p0 };
+            }
+            if (line.includes('@')) return { name: null, email: line };
+            return null;
+          }).filter(Boolean);
+          window.ZenitudeStore.upsertCircleMembers(parsedEntries);
+        }
         showToast(res.data?.message || 'Circle members ingested!', 'success');
         memberRawText.value = '';
-        fetchCircleMembers();
+        const serverMembers = await apiFetch('/api/circle-members');
+        if (serverMembers.ok && Array.isArray(serverMembers.data) && window.ZenitudeStore) {
+          circleMembers = window.ZenitudeStore.setCircleMembers(serverMembers.data);
+          if (badgeCircleCount) badgeCircleCount.textContent = circleMembers.length;
+          if (statRecipients) statRecipients.textContent = circleMembers.length;
+          renderCircleMembersTable();
+        } else {
+          fetchCircleMembers();
+        }
       } else if (res.status !== 401) {
         showToast(res.error || 'Failed to ingest members.', 'error');
       }
@@ -1229,11 +1385,19 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       try {
+        const store = window.ZenitudeStore;
+        let targetBirthdayId = birthdayId;
+        if (isEphemeralBackend && store) {
+          const syncedBdays = await store.syncBirthdaysToServer(apiFetch);
+          await store.syncCircleMembersToServer(apiFetch);
+          const match = syncedBdays.find(b => b.name && b.name.toLowerCase() === (selectedBday.name || '').toLowerCase());
+          if (match) targetBirthdayId = match.id;
+        }
         const res = await apiFetch('/api/circle-members/trigger-broadcast', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            birthday_id: birthdayId,
+            birthday_id: targetBirthdayId,
             days_until: daysUntilToSend,
             custom_message: customMessage || undefined
           })
@@ -1445,6 +1609,13 @@ document.addEventListener('DOMContentLoaded', () => {
       executeImportBtn.innerHTML = '<span>Importing...</span>';
 
       try {
+        const store = window.ZenitudeStore;
+        if (store) {
+          birthdays = store.mergeImportedBirthdays(parsedBirthdays);
+          updateStats();
+          renderBirthdaysTable();
+        }
+
         const res = await apiFetch('/api/birthdays/bulk-import', {
           method: 'POST',
           headers: {
@@ -1454,9 +1625,24 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         if (res.ok) {
+          if (store) {
+            const freshRes = await apiFetch('/api/birthdays');
+            if (freshRes.ok && Array.isArray(freshRes.data) && freshRes.data.length > 0) {
+              // Merge server IDs while keeping any local photos/extras
+              const existingLocal = store.getBirthdays();
+              const merged = freshRes.data.map(sb => {
+                const match = existingLocal.find(lb => lb.name && lb.name.toLowerCase() === (sb.name || '').toLowerCase());
+                return { ...sb, photo: sb.photo || (match && match.photo) || null };
+              });
+              birthdays = store.setBirthdays(merged);
+              updateStats();
+              renderBirthdaysTable();
+            }
+          } else {
+            fetchBirthdays();
+          }
           showToast(res.data?.message || `Successfully processed ${parsedBirthdays.length} celebrant(s)!`, 'success');
           importModal.classList.add('hidden');
-          fetchBirthdays();
         } else if (res.status !== 401) {
           showToast(res.error || 'Import failed.', 'error');
         }
@@ -1599,9 +1785,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // ===== CIRCLE CHAT MODERATION =====
   async function fetchCircleMessages() {
+    await ensureStorageHealth();
+    const store = window.ZenitudeStore;
+    if (isEphemeralBackend && store && store.hasStored('messages')) {
+      circleMessages = store.getMessages();
+      if (badgeMessagesCount) badgeMessagesCount.textContent = circleMessages.length;
+      renderMessagesTable();
+      return;
+    }
+
     const res = await apiFetch('/api/messages');
-    if (res.ok && res.data) {
-      circleMessages = res.data;
+    if (res.ok && Array.isArray(res.data)) {
+      circleMessages = store ? store.setMessages(res.data) : res.data;
+      if (badgeMessagesCount) badgeMessagesCount.textContent = circleMessages.length;
+      renderMessagesTable();
+    } else if (store && store.hasStored('messages')) {
+      circleMessages = store.getMessages();
       if (badgeMessagesCount) badgeMessagesCount.textContent = circleMessages.length;
       renderMessagesTable();
     }
@@ -1642,10 +1841,18 @@ document.addEventListener('DOMContentLoaded', () => {
           icon: '🗑️',
           confirmText: 'Delete Message',
           onConfirm: async () => {
+            const store = window.ZenitudeStore;
             const r = await apiFetch(`/api/messages/${msg.id}`, { method: 'DELETE' });
-            if (r.ok) {
+            if (r.ok || (isEphemeralBackend && r.status === 404)) {
+              if (store) {
+                store.deleteMessage(msg.id);
+                circleMessages = store.getMessages();
+                if (badgeMessagesCount) badgeMessagesCount.textContent = circleMessages.length;
+                renderMessagesTable();
+              } else {
+                fetchCircleMessages();
+              }
               showToast('Message deleted.', 'success');
-              fetchCircleMessages();
             } else if (r.status !== 401) {
               showToast(r.error || 'Error deleting message.', 'error');
             }
@@ -1665,10 +1872,18 @@ document.addEventListener('DOMContentLoaded', () => {
         icon: '🧹',
         confirmText: 'Clear All Notes',
         onConfirm: async () => {
+          const store = window.ZenitudeStore;
           const res = await apiFetch('/api/messages', { method: 'DELETE' });
           if (res.ok) {
+            if (store) {
+              store.clearMessages();
+              circleMessages = [];
+              if (badgeMessagesCount) badgeMessagesCount.textContent = 0;
+              renderMessagesTable();
+            } else {
+              fetchCircleMessages();
+            }
             showToast(res.data?.message || 'All messages cleared.', 'success');
-            fetchCircleMessages();
           } else if (res.status !== 401) {
             showToast(res.error || 'Error clearing messages.', 'error');
           }
@@ -1679,9 +1894,24 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // ===== WORKSPACE MEMORIES MODERATION =====
   async function fetchMemoriesList() {
+    await ensureStorageHealth();
+    const store = window.ZenitudeStore;
+    if (isEphemeralBackend && store && store.hasStored('memories')) {
+      memoriesList = store.getMemories();
+      if (badgeMemoriesCount) badgeMemoriesCount.textContent = memoriesList.length;
+      if (totalMemoriesCount) totalMemoriesCount.textContent = `${memoriesList.length} Total`;
+      renderMemoriesTable();
+      return;
+    }
+
     const res = await apiFetch('/api/memories');
-    if (res.ok && res.data) {
-      memoriesList = res.data;
+    if (res.ok && Array.isArray(res.data)) {
+      memoriesList = store ? store.setMemories(res.data) : res.data;
+      if (badgeMemoriesCount) badgeMemoriesCount.textContent = memoriesList.length;
+      if (totalMemoriesCount) totalMemoriesCount.textContent = `${memoriesList.length} Total`;
+      renderMemoriesTable();
+    } else if (store && store.hasStored('memories')) {
+      memoriesList = store.getMemories();
       if (badgeMemoriesCount) badgeMemoriesCount.textContent = memoriesList.length;
       if (totalMemoriesCount) totalMemoriesCount.textContent = `${memoriesList.length} Total`;
       renderMemoriesTable();
@@ -1729,10 +1959,19 @@ document.addEventListener('DOMContentLoaded', () => {
           icon: '🗑️',
           confirmText: 'Delete Memory',
           onConfirm: async () => {
+            const store = window.ZenitudeStore;
             const r = await apiFetch(`/api/memories/${m.id}`, { method: 'DELETE' });
-            if (r.ok) {
+            if (r.ok || (isEphemeralBackend && r.status === 404)) {
+              if (store) {
+                store.deleteMemory(m.id);
+                memoriesList = store.getMemories();
+                if (badgeMemoriesCount) badgeMemoriesCount.textContent = memoriesList.length;
+                if (totalMemoriesCount) totalMemoriesCount.textContent = `${memoriesList.length} Total`;
+                renderMemoriesTable();
+              } else {
+                fetchMemoriesList();
+              }
               showToast('Memory deleted successfully.', 'success');
-              fetchMemoriesList();
             } else if (r.status !== 401) {
               showToast(r.error || 'Failed to delete memory.', 'error');
             }
@@ -1762,12 +2001,21 @@ document.addEventListener('DOMContentLoaded', () => {
         icon: '🧹',
         confirmText: 'Purge Memories',
         onConfirm: async () => {
+          const store = window.ZenitudeStore;
           const endpoint = isAll ? '/api/memories/purge/all' : `/api/memories/purge/older-than?days=${selectedVal}`;
           const res = await apiFetch(endpoint, { method: 'DELETE' });
 
           if (res.ok) {
+            if (store) {
+              store.purgeMemories(selectedVal);
+              memoriesList = store.getMemories();
+              if (badgeMemoriesCount) badgeMemoriesCount.textContent = memoriesList.length;
+              if (totalMemoriesCount) totalMemoriesCount.textContent = `${memoriesList.length} Total`;
+              renderMemoriesTable();
+            } else {
+              fetchMemoriesList();
+            }
             showToast(res.data?.message || 'Old memories purged successfully.', 'success');
-            fetchMemoriesList();
           } else if (res.status !== 401) {
             showToast(res.error || 'Failed to purge memories.', 'error');
           }

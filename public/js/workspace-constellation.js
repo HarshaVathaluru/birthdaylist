@@ -92,13 +92,31 @@
 
     // 4. Fetch Celebrants & Spawn Glowing Member Stars
     try {
-      const res = await fetch('/api/birthdays');
-      if (res.ok) {
-        const celebrants = await res.json();
-        spawnCelebrantStars(celebrants, ringRadius);
+      const store = window.ZenitudeStore;
+      const [healthRes, res] = await Promise.all([
+        fetch('/api/health', { cache: 'no-store' }).catch(() => null),
+        fetch('/api/birthdays', { cache: 'no-store' })
+      ]);
+      const health = healthRes && healthRes.ok ? await healthRes.json().catch(() => null) : null;
+      const isEphemeral = health ? !!health.isEphemeral : false;
+
+      let celebrants = [];
+      if (isEphemeral && store && store.hasStored('birthdays')) {
+        celebrants = store.getBirthdays();
+      } else if (res.ok) {
+        celebrants = await res.json();
+        if (store && Array.isArray(celebrants) && celebrants.length > 0) {
+          celebrants = store.setBirthdays(celebrants);
+        }
+      } else if (store) {
+        celebrants = store.getBirthdays();
       }
+      spawnCelebrantStars(celebrants, ringRadius);
     } catch (e) {
       console.warn('Could not load celebrants for constellation', e);
+      if (window.ZenitudeStore) {
+        spawnCelebrantStars(window.ZenitudeStore.getBirthdays(), ringRadius);
+      }
     }
 
     // Mouse Interaction
@@ -313,10 +331,27 @@
 
   window.WorkspaceConstellation = {
     init: initConstellation,
-    reload: () => {
-      fetch('/api/birthdays')
-        .then(r => r.json())
-        .then(data => spawnCelebrantStars(data, 14));
+    reload: async () => {
+      try {
+        const store = window.ZenitudeStore;
+        const [healthRes, res] = await Promise.all([
+          fetch('/api/health', { cache: 'no-store' }).catch(() => null),
+          fetch('/api/birthdays', { cache: 'no-store' })
+        ]);
+        const health = healthRes && healthRes.ok ? await healthRes.json().catch(() => null) : null;
+        if (health && health.isEphemeral && store && store.hasStored('birthdays')) {
+          spawnCelebrantStars(store.getBirthdays(), 14);
+          return;
+        }
+        if (res.ok) {
+          const data = await res.json();
+          spawnCelebrantStars(data, 14);
+        }
+      } catch (e) {
+        if (window.ZenitudeStore) {
+          spawnCelebrantStars(window.ZenitudeStore.getBirthdays(), 14);
+        }
+      }
     }
   };
 

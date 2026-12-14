@@ -194,12 +194,6 @@
 
       <!-- BIRTHDAYS SECTION -->
       <section id="birthdays-section" class="content-section">
-        <div id="vercel-ephemeral-banner" class="hidden" style="background: rgba(245, 158, 11, 0.12); border: 1.5px solid rgba(245, 158, 11, 0.45); border-radius: 14px; padding: 14px 18px; margin-bottom: 18px; display: flex; align-items: flex-start; gap: 12px;">
-          <span style="font-size: 1.35rem; line-height: 1.2;">⚠️</span>
-          <div style="font-size: 0.86rem; line-height: 1.5; color: var(--text-heading);">
-            <strong>Temporary Vercel Storage Active:</strong> No persistent database is connected (<code>DATABASE_URL</code> / <code>POSTGRES_URL</code> is not set). Loaded birthdays will reset across serverless cold starts or page refreshes. Connect a PostgreSQL database (such as Neon in Vercel Storage) and redeploy for permanent persistence.
-          </div>
-        </div>
         
         <!-- KPI Stats Cards -->
         <div class="stats-grid">
@@ -786,6 +780,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
   <script src="/js/workspace-3d.js"></script>
+  <script src="/js/local-store.js"></script>
   <script src="/js/admin.js"></script>
 </body>
 </html>

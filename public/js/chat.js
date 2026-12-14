@@ -171,6 +171,10 @@ document.addEventListener('DOMContentLoaded', () => {
       });
 
       if (response.ok) {
+        const created = await response.json().catch(() => null);
+        if (window.ZenitudeStore) {
+          window.ZenitudeStore.addMessage(created || payload);
+        }
         chatNameInput.value = '';
         chatMessageInput.value = '';
         clearReply();
@@ -189,14 +193,32 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   async function fetchMessages() {
+    const store = window.ZenitudeStore;
     try {
-      const res = await fetch('/api/messages', { cache: 'no-store' });
+      const [healthRes, res] = await Promise.all([
+        fetch('/api/health', { cache: 'no-store' }).catch(() => null),
+        fetch('/api/messages', { cache: 'no-store' })
+      ]);
+      const health = healthRes && healthRes.ok ? await healthRes.json().catch(() => null) : null;
+      const isEphemeral = health ? !!health.isEphemeral : false;
+
+      if (isEphemeral && store && store.hasStored('messages')) {
+        renderMessages(store.getMessages());
+        return;
+      }
+
       if (res.ok) {
         const messages = await res.json();
+        if (store) {
+          store.setMessages(messages);
+        }
         renderMessages(messages);
+      } else if (store) {
+        renderMessages(store.getMessages());
       }
     } catch (err) {
       console.warn('Could not fetch messages', err);
+      if (store) renderMessages(store.getMessages());
     }
   }
 
@@ -271,8 +293,11 @@ document.addEventListener('DOMContentLoaded', () => {
           onConfirm: async () => {
             try {
               const res = await fetch(`/api/messages/${msg.id}`, { method: 'DELETE' });
-              const data = await res.json();
-              if (res.ok) {
+              const data = await res.json().catch(() => ({}));
+              if (res.ok || res.status === 404) {
+                if (window.ZenitudeStore) {
+                  window.ZenitudeStore.deleteMessage(msg.id);
+                }
                 showUserToast('Message deleted', 'success');
                 await fetchMessages();
               } else {
