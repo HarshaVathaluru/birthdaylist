@@ -7,6 +7,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let currentSort = 'days_asc';
   let searchTerm = '';
   let isEphemeralBackend = false;
+  let isPostgresBackend = false;
   let healthCheckPromise = null;
 
   // Auth State
@@ -393,11 +394,60 @@ document.addEventListener('DOMContentLoaded', () => {
         .then(r => (r.ok ? r.json() : null))
         .then(h => {
           isEphemeralBackend = !!(h && h.isEphemeral);
+          isPostgresBackend = !!(h && h.isPostgres);
           return h;
         })
         .catch(() => null);
     }
     return healthCheckPromise;
+  }
+
+  function showLocalMigrationBanner(localList) {
+    const banner = document.getElementById('local-sync-banner');
+    const countEl = document.getElementById('local-sync-count');
+    if (banner && countEl && Array.isArray(localList) && localList.length > 0) {
+      countEl.textContent = localList.length;
+      banner.classList.remove('hidden');
+    }
+  }
+
+  function hideLocalMigrationBanner() {
+    const banner = document.getElementById('local-sync-banner');
+    if (banner) banner.classList.add('hidden');
+  }
+
+  const migrateLocalBtn = document.getElementById('migrate-local-to-db-btn');
+  if (migrateLocalBtn) {
+    migrateLocalBtn.addEventListener('click', async () => {
+      const store = window.ZenitudeStore;
+      if (!store) return;
+      const localList = store.getBirthdays();
+      if (localList.length === 0) return;
+
+      migrateLocalBtn.disabled = true;
+      migrateLocalBtn.innerHTML = '<span>Syncing...</span>';
+      try {
+        const res = await apiFetch('/api/birthdays/bulk-import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ birthdays: localList })
+        });
+        if (res.ok) {
+          if (store.hasNonEmpty('circleMembers')) {
+            await store.syncCircleMembersToServer(apiFetch);
+          }
+          hideLocalMigrationBanner();
+          await fetchBirthdays();
+          await fetchCircleMembers();
+          showToast(`Synced ${localList.length} celebrant(s) to Cloud Database!`, 'success');
+        } else if (res.status !== 401) {
+          showToast(res.error || 'Could not sync local list to database.', 'error');
+        }
+      } finally {
+        migrateLocalBtn.disabled = false;
+        migrateLocalBtn.innerHTML = '<span>☁️ Sync Browser List to Cloud DB</span>';
+      }
+    });
   }
 
   async function showDashboard() {
@@ -436,7 +486,15 @@ document.addEventListener('DOMContentLoaded', () => {
     if (res.ok && Array.isArray(res.data)) {
       if (isEphemeralBackend && store && res.data.length === 0 && store.hasStored('birthdays')) {
         birthdays = store.getBirthdays();
-      } else if (store && (!isEphemeralBackend || res.data.length > 0)) {
+      } else if (!isEphemeralBackend) {
+        if (isPostgresBackend && store && res.data.length === 0 && store.hasNonEmpty('birthdays')) {
+          showLocalMigrationBanner(store.getBirthdays());
+        } else if (store && res.data.length > 0) {
+          hideLocalMigrationBanner();
+          store.setBirthdays(res.data);
+        }
+        birthdays = res.data;
+      } else if (store && res.data.length > 0) {
         birthdays = store.setBirthdays(res.data);
       } else {
         birthdays = res.data;
@@ -1613,7 +1671,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       try {
         const store = window.ZenitudeStore;
-        if (store) {
+        if (isEphemeralBackend && store) {
           birthdays = store.mergeImportedBirthdays(parsedBirthdays);
           updateStats();
           renderBirthdaysTable();
@@ -1628,7 +1686,8 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         if (res.ok) {
-          if (store) {
+          hideLocalMigrationBanner();
+          if (store && isEphemeralBackend) {
             const freshRes = await apiFetch('/api/birthdays');
             if (freshRes.ok && Array.isArray(freshRes.data) && freshRes.data.length > 0) {
               // Merge server IDs into local records without ever dropping local items across split Vercel instances
@@ -1646,7 +1705,7 @@ document.addEventListener('DOMContentLoaded', () => {
               renderBirthdaysTable();
             }
           } else {
-            fetchBirthdays();
+            await fetchBirthdays();
           }
           showToast(res.data?.message || `Successfully processed ${parsedBirthdays.length} celebrant(s)!`, 'success');
           importModal.classList.add('hidden');

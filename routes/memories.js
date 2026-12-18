@@ -45,7 +45,7 @@ router.delete('/purge/older-than', async (req, res) => {
   const days = parseInt(req.query.days || (req.body && req.body.days), 10) || 30;
   try {
     const sql = db.isPostgres
-      ? "DELETE FROM memories WHERE created_at < NOW() - ($1 * INTERVAL '1 day')"
+      ? "DELETE FROM memories WHERE created_at < NOW() - (CAST(? AS INTEGER) * INTERVAL '1 day')"
       : "DELETE FROM memories WHERE created_at < datetime('now', '-' || ? || ' days')";
     const result = await db.run(sql, days);
     res.json({

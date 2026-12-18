@@ -194,6 +194,14 @@
 
       <!-- BIRTHDAYS SECTION -->
       <section id="birthdays-section" class="content-section">
+        <div id="local-sync-banner" class="hidden" style="background: rgba(16, 185, 129, 0.1); border: 1.5px solid rgba(16, 185, 129, 0.35); border-radius: 14px; padding: 14px 18px; margin-bottom: 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+          <div style="font-size: 0.86rem; line-height: 1.5; color: var(--text-heading);">
+            <strong>☁️ Cloud Database Connected!</strong> You have <span id="local-sync-count">0</span> celebrant(s) saved in this browser's localStorage. Upload them to your Postgres database so they appear on your phone and all devices.
+          </div>
+          <button type="button" class="btn-primary" id="migrate-local-to-db-btn" style="padding: 8px 16px; font-size: 0.82rem;">
+            <span>☁️ Sync Browser List to Cloud DB</span>
+          </button>
+        </div>
         
         <!-- KPI Stats Cards -->
         <div class="stats-grid">
@@ -779,8 +787,8 @@
   <!-- Scripts -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
-  <script src="/js/workspace-3d.js?v=3"></script>
-  <script src="/js/local-store.js?v=3"></script>
-  <script src="/js/admin.js?v=3"></script>
+  <script src="/js/workspace-3d.js?v=4"></script>
+  <script src="/js/local-store.js?v=4"></script>
+  <script src="/js/admin.js?v=4"></script>
 </body>
 </html>
